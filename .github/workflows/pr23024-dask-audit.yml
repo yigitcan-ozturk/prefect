@@ -1,46 +1,57 @@
-name: PR23024 Independent Dask Integration CI
-
+name: PR23024 Baseline Import Blocker Diagnostic
 on:
   push:
     branches:
       - audit/pr23024-dask-ci-20261218
-
 permissions:
   contents: read
-
 jobs:
-  dask:
-    name: "prefect-dask (Python ${{ matrix.python-version }})"
+  baseline-diagnostic:
+    name: Exact upstream baseline (Python 3.12)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: da9e886128bdff9e334ae4b56ea1c5504f172902
+          repository: PrefectHQ/prefect
+          ref: d63a95a49f48f869523781116d8adf2eb4118f32
           persist-credentials: false
-      - name: Verify exact PR source
+      - name: Verify baseline source
         run: |
-          test "$(git rev-parse HEAD)" = "da9e886128bdff9e334ae4b56ea1c5504f172902"
+          test "$(git rev-parse HEAD)" = "d63a95a49f48f869523781116d8adf2eb4118f32"
+          test "$(git hash-object pyproject.toml)" = "8b78138d0840622c58f5541fe027c1ae19fd3664"
+          test "$(git hash-object src/prefect/server/api/concurrency_limits_v2.py)" = "359e00a7af0e89ba979e65937c236515f1dd0c13"
           git diff --exit-code
           git diff --cached --exit-code
-      - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v10.0.1
+      - uses: astral-sh/setup-uv@v10.0.1
         with:
           version: latest
-          enable-cache: true
-          python-version: ${{ matrix.python-version }}
-          cache-dependency-glob: src/integrations/prefect-dask/pyproject.toml
-      - name: Run Dask tests
+          enable-cache: false
+          python-version: "3.12"
+      - name: Reproduce baseline import blocker
+        working-directory: src/integrations/prefect-dask
         env:
           PREFECT_API_DATABASE_CONNECTION_URL: "sqlite+aiosqlite:///./orion-tests.db"
-        working-directory: src/integrations/prefect-dask
-        run: >
-          uv run pytest
-          -m "not integration"
-          --numprocesses auto
-          --maxprocesses 4
-          --dist worksteal
+        run: |
+          uv run python - <<'PY'
+          import importlib.metadata as metadata
+          import inspect
+          import traceback
+          from fastapi import Body
+          for package in ("prefect", "prefect-dask", "fastapi", "starlette", "pydantic", "distributed"):
+              print(package, metadata.version(package), flush=True)
+          print("Body signature:", inspect.signature(Body), flush=True)
+          try:
+              from prefect.testing.utilities import prefect_test_harness
+          except TypeError as exc:
+              traceback.print_exc()
+              frames = traceback.extract_tb(exc.__traceback__)
+              if str(exc) != "Body() got an unexpected keyword argument 'min_items'" or not any(f.filename.endswith("concurrency_limits_v2.py") for f in frames):
+                  raise
+              print("BASELINE IMPORT BLOCKER: REPRODUCED")
+              print("DASK TESTS: NOT EXECUTED")
+          else:
+              raise SystemExit("BASELINE IMPORT BLOCKER: NOT REPRODUCED")
+          PY
+          git diff --exit-code
+          git diff --cached --exit-code
