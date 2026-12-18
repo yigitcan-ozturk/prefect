@@ -1,0 +1,46 @@
+name: PR23024 Independent Dask Integration CI
+
+on:
+  push:
+    branches:
+      - audit/pr23024-dask-ci-20261218
+
+permissions:
+  contents: read
+
+jobs:
+  dask:
+    name: "prefect-dask (Python ${{ matrix.python-version }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: da9e886128bdff9e334ae4b56ea1c5504f172902
+          persist-credentials: false
+      - name: Verify exact PR source
+        run: |
+          test "$(git rev-parse HEAD)" = "da9e886128bdff9e334ae4b56ea1c5504f172902"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: latest
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+          cache-dependency-glob: src/integrations/prefect-dask/pyproject.toml
+      - name: Run Dask tests
+        env:
+          PREFECT_API_DATABASE_CONNECTION_URL: "sqlite+aiosqlite:///./orion-tests.db"
+        working-directory: src/integrations/prefect-dask
+        run: >
+          uv run pytest
+          -m "not integration"
+          --numprocesses auto
+          --maxprocesses 4
+          --dist worksteal
